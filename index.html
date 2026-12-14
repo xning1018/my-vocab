@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#3b5bdb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="背单词" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="apple-touch-icon.png" />
+  <title>我的专属背单词</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">VOCAB</span>
+        <h1>专属背单词</h1>
+      </div>
+
+      <div class="toolbar">
+        <div class="select-wrap" title="选择背诵范围">
+          <select id="groupSelect" aria-label="选择分组"></select>
+        </div>
+
+        <div class="select-wrap" title="出题顺序">
+          <select id="modeSelect" aria-label="出题模式">
+            <option value="smart">智能复习（错词/新词优先）</option>
+            <option value="random">随机乱序</option>
+            <option value="order">按导入顺序</option>
+          </select>
+        </div>
+
+        <button id="toggleAutoSpeak" class="icon-btn active" title="自动朗读当前单词">
+          <span class="btn-icon">🔊</span>
+          <span class="btn-label">自动发音</span>
+        </button>
+
+        <button id="togglePosHint" class="icon-btn active" title="是否在题干显示词性提示">
+          <span class="btn-icon">🏷️</span>
+          <span class="btn-label">显示词性</span>
+        </button>
+
+        <button id="openWordlistBtn" class="icon-btn" title="查看已导入词库">
+          <span class="btn-icon">📖</span>
+          <span class="btn-label">词库 (<span id="totalWordCount">0</span>)</span>
+        </button>
+
+        <button id="toggleThemeBtn" class="icon-btn" title="切换浅色/深色护眼模式">
+          <span class="btn-icon" id="themeIcon">🌙</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 进度与统计条 -->
+    <section class="stats-bar">
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+      </div>
+      <div class="stats-meta">
+        <div class="stat-item">
+          进度 <strong id="progressText">0 / 0</strong>
+        </div>
+        <div class="stat-item">
+          本轮一次答对 <strong id="accuracyText">--</strong>
+        </div>
+        <div class="stat-item">
+          已掌握 <strong id="masteredCount">0</strong>
+        </div>
+        <div class="stat-item">
+          错题数 <strong id="wrongCount" class="text-danger">0</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- 主刷词卡片 -->
+    <main class="main-area">
+      <div id="quizCard" class="quiz-card">
+        <div class="card-header">
+          <div class="card-tags">
+            <span id="wordGroupTag" class="tag tag-group">第 1 组</span>
+            <span id="wordStatusTag" class="tag tag-status">新词</span>
+          </div>
+          <div class="card-actions-top">
+            <button id="starBtn" class="ghost-btn" title="加入生词收藏">☆ 收藏</button>
+            <button id="markMasteredBtn" class="ghost-btn" title="标记为已掌握，后续智能复习降低出现频率">✓ 标为已掌握</button>
+          </div>
+        </div>
+
+        <!-- 题目英语展示 -->
+        <div class="word-display">
+          <div class="word-row">
+            <h2 id="currentWord" class="word-text" title="点击切换圆点（·）音节拆分，便于背诵">loading...</h2>
+            <button id="speakBtn" class="speak-btn" title="朗读单词 (快捷键 R)" aria-label="朗读单词">🔊</button>
+          </div>
+          <div id="wordPhonetic" class="word-phonetic"></div>
+          <div id="wordPos" class="word-pos">v.</div>
+          <div id="wordSubHint" class="word-sub-hint">请选择正确的中文释义（点错或答对后，点击另外 3 个选项可查看它们对应的英语）</div>
+        </div>
+
+        <!-- 4 个中文释义选项（默认不显示英语） -->
+        <div id="optionsGrid" class="options-grid" role="list"></div>
+
+        <!-- 底部控制区 -->
+        <div class="card-footer">
+          <div class="footer-left">
+            <button id="revealAllBtn" class="secondary-btn" title="查看这 4 个选项各自对应的英语单词">
+              查看全部选项英文
+            </button>
+            <span class="shortcut-tip">快捷键：1~4 选/翻英文 · Enter 下一题 · R 发音</span>
+          </div>
+          <div class="footer-right">
+            <button id="nextBtn" class="primary-btn" disabled>下一题 →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 本轮完成界面 -->
+      <div id="completeCard" class="complete-card hidden">
+        <div class="complete-emoji">🎉</div>
+        <h2>本轮背诵完成！</h2>
+        <p id="completeSummary" class="complete-summary"></p>
+        <div class="complete-actions">
+          <button id="retryWrongBtn" class="primary-btn hidden">专攻本轮错题</button>
+          <button id="restartRoundBtn" class="secondary-btn">再来一轮</button>
+        </div>
+      </div>
+
+      <!-- 空状态（例如错题本为空） -->
+      <div id="emptyCard" class="complete-card hidden">
+        <div class="complete-emoji">✨</div>
+        <h2 id="emptyTitle">当前分类暂无单词</h2>
+        <p id="emptyDesc" class="complete-summary">你可以切换到“全部词库”或具体分组继续背诵。</p>
+        <div class="complete-actions">
+          <button id="backToAllBtn" class="primary-btn">切换到全部词库</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 词库抽屉/弹窗 -->
+  <div id="wordlistModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div>
+          <h3 id="modalTitle">已导入词库管理</h3>
+          <p class="modal-sub">支持搜索核对词条、听发音，以后有新单词直接发给助手即可自动追加</p>
+        </div>
+        <button id="closeWordlistBtn" class="close-btn" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <input id="searchInput" type="search" class="search-input" placeholder="搜索英文或中文释义..." />
+        <select id="modalGroupFilter" class="modal-select"></select>
+        <button id="openImportBtn" class="secondary-btn">+ 临时粘贴导入</button>
+        <button id="resetProgressBtn" class="danger-ghost-btn" title="清除本机背诵进度">重置进度</button>
+      </div>
+
+      <!-- 临时手动导入区域（默认折叠） -->
+      <div id="importPanel" class="import-panel hidden">
+        <p class="import-hint">每行一条，格式：<code>英文 | 词性 | 中文释义</code>（例如：<code>apple | n. | 苹果</code>），将作为新分组保存在浏览器本地。</p>
+        <div class="import-row">
+          <input id="importGroupName" type="text" class="search-input" placeholder="新分组名称（例如：第 8 组）" />
+        </div>
+        <textarea id="importTextarea" rows="4" placeholder="在此粘贴单词..."></textarea>
+        <div class="import-actions">
+          <button id="confirmImportBtn" class="primary-btn">确认导入</button>
+          <button id="cancelImportBtn" class="secondary-btn">取消</button>
+        </div>
+      </div>
+
+      <div id="wordlistBody" class="wordlist-body"></div>
+    </div>
+  </div>
+
+  <script src="words.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

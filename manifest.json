@@ -1,0 +1,23 @@
+{
+  "name": "专属背单词",
+  "short_name": "背单词",
+  "description": "个人定制英语背单词工具，支持词库去重、音标与圆点音节拆分、点选翻看英文与错题收藏",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f5f7fb",
+  "theme_color": "#3b5bdb",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
