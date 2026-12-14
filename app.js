@@ -4,8 +4,20 @@
   const STORAGE_KEYS = {
     PROGRESS: "vocab_app_progress_v1",
     SETTINGS: "vocab_app_settings_v1",
-    CUSTOM_GROUPS: "vocab_app_custom_groups_v1"
+    CUSTOM_GROUPS: "vocab_app_custom_groups_v1",
+    SYNC: "vocab_app_sync_v1"
   };
+
+  // 云同步服务端点：在线访问用同源接口，电脑本地双击 file:// 打开时直连 Netlify 免 VPN 中转接口
+  const DEFAULT_CLOUD_ORIGIN = "https://lsvocab118.netlify.app";
+  function getSyncApiUrl() {
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      if (window.location.hostname.endsWith("netlify.app")) {
+        return "/.netlify/functions/sync";
+      }
+    }
+    return `${DEFAULT_CLOUD_ORIGIN}/.netlify/functions/sync`;
+  }
 
   // 中文近义/同语义簇（防止同一题出现意思相近的选项）
   const SEMANTIC_CLUSTERS = [
@@ -81,7 +93,13 @@
       firstTryCorrect: 0,
       wrongKeys: []
     },
-    currentQuestion: null
+    currentQuestion: null,
+    sync: {
+      key: "",
+      lastSyncedAt: 0,
+      status: "idle", // idle | syncing | synced | error
+      lastError: ""
+    }
   };
 
   // DOM 缓存
@@ -90,7 +108,8 @@
   function cacheDom() {
     const ids = [
       "groupSelect", "modeSelect", "toggleAutoSpeak", "togglePosHint",
-      "openWordlistBtn", "totalWordCount", "toggleThemeBtn", "themeIcon",
+      "openWordlistBtn", "totalWordCount", "openSyncBtn", "syncDot", "syncBtnLabel",
+      "toggleThemeBtn", "themeIcon",
       "progressFill", "progressText", "accuracyText", "masteredCount", "wrongCount",
       "quizCard", "wordGroupTag", "wordStatusTag", "starBtn", "markMasteredBtn",
       "currentWord", "speakBtn", "wordPhonetic", "wordPos", "wordSubHint", "optionsGrid",
@@ -99,7 +118,10 @@
       "emptyCard", "emptyTitle", "emptyDesc", "backToAllBtn",
       "wordlistModal", "closeWordlistBtn", "searchInput", "modalGroupFilter",
       "openImportBtn", "resetProgressBtn", "importPanel", "importGroupName",
-      "importTextarea", "confirmImportBtn", "cancelImportBtn", "wordlistBody"
+      "importTextarea", "confirmImportBtn", "cancelImportBtn", "wordlistBody",
+      "syncModal", "closeSyncBtn", "syncModalDot", "syncStatusTitle", "syncStatusDetail",
+      "syncKeyInput", "toggleSyncKeyVis", "saveAndSyncBtn", "disconnectSyncBtn",
+      "exportBackupBtn", "importBackupBtn", "importBackupFile"
     ];
     ids.forEach((id) => {
       el[id] = document.getElementById(id);
@@ -306,8 +328,232 @@
     return state.progress[key];
   }
 
-  function saveProgress() {
+  function saveProgress(triggerCloud = true) {
     saveJSON(STORAGE_KEYS.PROGRESS, state.progress);
+    if (triggerCloud) {
+      scheduleCloudSync();
+    }
+  }
+
+  function saveSyncConfig() {
+    saveJSON(STORAGE_KEYS.SYNC, {
+      key: state.sync.key,
+      lastSyncedAt: state.sync.lastSyncedAt
+    });
+  }
+
+  function formatSyncTime(ts) {
+    if (!ts) return "从未同步";
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function updateSyncUI() {
+    const { key, status, lastSyncedAt, lastError } = state.sync;
+    const dotClass =
+      status === "syncing"
+        ? "sync-dot syncing"
+        : status === "synced"
+        ? "sync-dot synced"
+        : status === "error"
+        ? "sync-dot error"
+        : "sync-dot";
+
+    if (el.syncDot) el.syncDot.className = dotClass;
+    if (el.syncModalDot) el.syncModalDot.className = dotClass;
+
+    if (el.syncBtnLabel) {
+      if (!key) el.syncBtnLabel.textContent = "云同步";
+      else if (status === "syncing") el.syncBtnLabel.textContent = "同步中...";
+      else if (status === "synced") el.syncBtnLabel.textContent = "已云同步";
+      else if (status === "error") el.syncBtnLabel.textContent = "同步失败";
+      else el.syncBtnLabel.textContent = "云同步";
+    }
+
+    if (el.openSyncBtn) {
+      el.openSyncBtn.classList.toggle("active", Boolean(key && status === "synced"));
+    }
+
+    if (el.syncStatusTitle && el.syncStatusDetail) {
+      if (!key) {
+        el.syncStatusTitle.textContent = "尚未开启云同步";
+        el.syncStatusDetail.textContent =
+          "输入你的专属同步口令并连接，之后每次背词、点红心收藏都会自动同步到云端，手机和电脑互通且不怕清缓存。";
+      } else if (status === "syncing") {
+        el.syncStatusTitle.textContent = "正在与云端同步...";
+        el.syncStatusDetail.textContent = "正在安全合并手机与电脑的错题本、收藏和进度。";
+      } else if (status === "synced") {
+        el.syncStatusTitle.textContent = "云同步已开启（自动运行中）";
+        el.syncStatusDetail.textContent = `上次同步：${formatSyncTime(lastSyncedAt)} · 每次答题与点红心后自动静默同步。`;
+      } else if (status === "error") {
+        el.syncStatusTitle.textContent = "云同步暂时失败";
+        el.syncStatusDetail.textContent = lastError || "请检查网络或同步口令是否正确（不影响本地正常背诵）。";
+      } else {
+        el.syncStatusTitle.textContent = "已配置同步口令";
+        el.syncStatusDetail.textContent = `上次同步：${formatSyncTime(lastSyncedAt)}`;
+      }
+    }
+
+    if (el.disconnectSyncBtn) {
+      el.disconnectSyncBtn.classList.toggle("hidden", !key);
+    }
+    if (el.saveAndSyncBtn) {
+      el.saveAndSyncBtn.textContent = key ? "立即同步" : "连接并立即同步";
+      el.saveAndSyncBtn.disabled = status === "syncing";
+    }
+  }
+
+  let cloudSyncTimer = null;
+  let cloudSyncInFlight = false;
+  let cloudSyncPending = false;
+
+  function scheduleCloudSync() {
+    if (!state.sync.key) return;
+    clearTimeout(cloudSyncTimer);
+    cloudSyncTimer = setTimeout(() => {
+      syncWithCloud("merge", true);
+    }, 1500);
+  }
+
+  async function syncWithCloud(mode = "merge", silent = false) {
+    if (!state.sync.key) return false;
+    if (cloudSyncInFlight) {
+      cloudSyncPending = true;
+      return false;
+    }
+
+    cloudSyncInFlight = true;
+    state.sync.status = "syncing";
+    state.sync.lastError = "";
+    updateSyncUI();
+
+    try {
+      const customGroups = loadJSON(STORAGE_KEYS.CUSTOM_GROUPS, []);
+      const res = await fetch(getSyncApiUrl(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-sync-key": state.sync.key
+        },
+        body: JSON.stringify({
+          mode,
+          progress: state.progress,
+          customGroups
+        })
+      });
+
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || `请求失败 (${res.status})`);
+      }
+
+      const data = payload.data || {};
+      if (data.progress && typeof data.progress === "object") {
+        state.progress = data.progress;
+        saveJSON(STORAGE_KEYS.PROGRESS, state.progress);
+      }
+
+      if (Array.isArray(data.customGroups)) {
+        const prevRaw = JSON.stringify(customGroups);
+        const nextRaw = JSON.stringify(data.customGroups);
+        if (prevRaw !== nextRaw) {
+          saveJSON(STORAGE_KEYS.CUSTOM_GROUPS, data.customGroups);
+          buildWordBank();
+        }
+      }
+
+      state.sync.status = "synced";
+      state.sync.lastSyncedAt = Date.now();
+      state.sync.lastError = "";
+      saveSyncConfig();
+      updateSyncUI();
+
+      // 静默刷新统计、下拉计数和当前题目状态，不打断正在背的这道题
+      populateSelects();
+      updateStatsBar();
+      syncCurrentWordHeaderState();
+      if (state.currentQuestion && state.currentQuestion.optionCards) {
+        state.currentQuestion.options.forEach((opt, idx) => {
+          const card = state.currentQuestion.optionCards[idx];
+          const heartBtn = card && card.querySelector(".mini-heart-btn");
+          if (heartBtn) {
+            const active = isHeartedWord(opt.item.key);
+            heartBtn.classList.toggle("active", active);
+            heartBtn.setAttribute("aria-pressed", String(active));
+          }
+        });
+      }
+      return true;
+    } catch (err) {
+      state.sync.status = "error";
+      state.sync.lastError = err.message || "网络异常，稍后会自动重试";
+      updateSyncUI();
+      if (!silent) {
+        console.warn("Cloud sync error:", err);
+      }
+      return false;
+    } finally {
+      cloudSyncInFlight = false;
+      if (cloudSyncPending) {
+        cloudSyncPending = false;
+        scheduleCloudSync();
+      }
+    }
+  }
+
+  function exportLocalBackup() {
+    const data = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      progress: state.progress,
+      customGroups: loadJSON(STORAGE_KEYS.CUSTOM_GROUPS, [])
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `vocab-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function importLocalBackupFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || "{}"));
+        if (!parsed || typeof parsed.progress !== "object") {
+          alert("备份文件格式无效。");
+          return;
+        }
+        // 合并导入进度
+        for (const [k, rec] of Object.entries(parsed.progress)) {
+          const cur = state.progress[k];
+          if (!cur || Number(rec.updatedAt || 0) >= Number(cur.updatedAt || 0)) {
+            state.progress[k] = rec;
+          }
+        }
+        if (Array.isArray(parsed.customGroups) && parsed.customGroups.length > 0) {
+          const existing = loadJSON(STORAGE_KEYS.CUSTOM_GROUPS, []);
+          const byId = new Map(existing.map((g) => [g.id, g]));
+          parsed.customGroups.forEach((g) => {
+            if (g && g.id) byId.set(g.id, g);
+          });
+          saveJSON(STORAGE_KEYS.CUSTOM_GROUPS, Array.from(byId.values()));
+          buildWordBank();
+        }
+        saveProgress(true);
+        populateSelects();
+        updateStatsBar();
+        syncCurrentWordHeaderState();
+        alert("本地备份导入成功，已与当前进度合并！");
+      } catch {
+        alert("读取备份文件失败，请确认选择了正确的 .json 备份文件。");
+      }
+    };
+    reader.readAsText(file, "utf-8");
   }
 
   function saveSettings() {
@@ -1106,6 +1352,7 @@
     };
     customGroups.push(newGroup);
     saveJSON(STORAGE_KEYS.CUSTOM_GROUPS, customGroups);
+    scheduleCloudSync();
 
     buildWordBank();
     state.settings.groupId = newGroup.id;
@@ -1177,6 +1424,7 @@
       if (!state.currentQuestion) return;
       const rec = getProgressRecord(state.currentQuestion.target.key);
       rec.starred = !rec.starred;
+      rec.updatedAt = Date.now();
       saveProgress();
       el.starBtn.classList.toggle("active", rec.starred);
       el.starBtn.textContent = rec.starred ? "★ 已收藏" : "☆ 收藏";
@@ -1188,6 +1436,7 @@
       const rec = getProgressRecord(state.currentQuestion.target.key);
       rec.mastered = !rec.mastered;
       if (rec.mastered) rec.lastWrong = false;
+      rec.updatedAt = Date.now();
       saveProgress();
       el.markMasteredBtn.classList.toggle("active", rec.mastered);
       el.markMasteredBtn.textContent = rec.mastered ? "✓ 已掌握" : "✓ 标为已掌握";
@@ -1249,14 +1498,83 @@
         return;
       }
       state.progress = {};
-      saveProgress();
+      saveProgress(false);
+      if (state.sync.key) {
+        syncWithCloud("overwrite", false);
+      }
       populateSelects();
       renderWordlistModal();
       startRound();
     });
 
+    // 云同步弹窗控制
+    el.openSyncBtn.addEventListener("click", () => {
+      el.syncKeyInput.value = state.sync.key || "";
+      updateSyncUI();
+      el.syncModal.classList.remove("hidden");
+    });
+
+    el.closeSyncBtn.addEventListener("click", () => {
+      el.syncModal.classList.add("hidden");
+    });
+
+    el.syncModal.addEventListener("click", (e) => {
+      if (e.target === el.syncModal) {
+        el.syncModal.classList.add("hidden");
+      }
+    });
+
+    el.toggleSyncKeyVis.addEventListener("click", () => {
+      el.syncKeyInput.type = el.syncKeyInput.type === "password" ? "text" : "password";
+    });
+
+    el.saveAndSyncBtn.addEventListener("click", async () => {
+      const inputKey = el.syncKeyInput.value.trim();
+      if (!inputKey) {
+        state.sync.status = "error";
+        state.sync.lastError = "请先输入同步口令";
+        updateSyncUI();
+        return;
+      }
+      state.sync.key = inputKey;
+      saveSyncConfig();
+      await syncWithCloud("merge", false);
+    });
+
+    el.disconnectSyncBtn.addEventListener("click", () => {
+      state.sync.key = "";
+      state.sync.status = "idle";
+      state.sync.lastError = "";
+      el.syncKeyInput.value = "";
+      saveSyncConfig();
+      updateSyncUI();
+    });
+
+    el.exportBackupBtn.addEventListener("click", exportLocalBackup);
+    el.importBackupBtn.addEventListener("click", () => el.importBackupFile.click());
+    el.importBackupFile.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) importLocalBackupFile(file);
+      e.target.value = "";
+    });
+
+    // 切回页面时若距上次同步超过 30 秒，静默拉取最新云端进度
+    document.addEventListener("visibilitychange", () => {
+      if (
+        document.visibilityState === "visible" &&
+        state.sync.key &&
+        Date.now() - state.sync.lastSyncedAt > 30000
+      ) {
+        syncWithCloud("merge", true);
+      }
+    });
+
     // 键盘快捷键
     document.addEventListener("keydown", (e) => {
+      if (!el.syncModal.classList.contains("hidden")) {
+        if (e.key === "Escape") el.syncModal.classList.add("hidden");
+        return;
+      }
       if (!el.wordlistModal.classList.contains("hidden")) {
         if (e.key === "Escape") el.wordlistModal.classList.add("hidden");
         return;
@@ -1281,14 +1599,25 @@
     const savedSettings = loadJSON(STORAGE_KEYS.SETTINGS, {});
     state.settings = { ...state.settings, ...savedSettings };
 
+    const savedSync = loadJSON(STORAGE_KEYS.SYNC, {});
+    if (savedSync && savedSync.key) {
+      state.sync.key = String(savedSync.key);
+      state.sync.lastSyncedAt = Number(savedSync.lastSyncedAt || 0);
+    }
+
     applyTheme();
     el.toggleAutoSpeak.classList.toggle("active", state.settings.autoSpeak);
     el.togglePosHint.classList.toggle("active", state.settings.showPos);
+    updateSyncUI();
 
     buildWordBank();
     populateSelects();
     bindEvents();
     startRound();
+
+    if (state.sync.key) {
+      syncWithCloud("merge", true);
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);
