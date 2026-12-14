@@ -1217,7 +1217,7 @@ body {
 
 @media (max-width: 640px) {
   .app-shell {
-    padding: 14px 12px calc(28px + env(safe-area-inset-bottom));
+    padding: 14px 12px calc(88px + env(safe-area-inset-bottom));
   }
   .topbar {
     gap: 10px;
