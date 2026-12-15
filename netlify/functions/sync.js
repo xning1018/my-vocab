@@ -110,6 +110,20 @@ async function writeGist(gistId, token, payload) {
   });
   if (!res.ok) {
     const errText = await res.text();
+    if (res.status === 403 || res.status === 429) {
+      const retryAfter = Number(res.headers.get("retry-after") || 0);
+      const resetEpoch = Number(res.headers.get("x-ratelimit-reset") || 0);
+      let waitSec = retryAfter;
+      if (!waitSec && resetEpoch) {
+        waitSec = Math.max(60, resetEpoch - Math.floor(Date.now() / 1000));
+      }
+      const err = new Error(
+        `GitHub 同步频率暂时达到上限，本地记录已安全保存，系统将在稍后自动补同步`
+      );
+      err.statusCode = 429;
+      err.retryAfterSec = Math.min(Math.max(waitSec || 120, 60), 600);
+      throw err;
+    }
     throw new Error(`写入云存档失败 (${res.status}): ${errText.slice(0, 120)}`);
   }
 }
@@ -175,9 +189,11 @@ exports.handler = async (event) => {
 
     return jsonResponse(405, { ok: false, error: "Method Not Allowed" });
   } catch (err) {
-    return jsonResponse(500, {
+    const code = err.statusCode || 500;
+    return jsonResponse(code, {
       ok: false,
-      error: err.message || "云同步服务异常"
+      error: err.message || "云同步服务异常",
+      retryAfterSec: err.retryAfterSec || 0
     });
   }
 };

@@ -407,17 +407,34 @@
   let cloudSyncTimer = null;
   let cloudSyncInFlight = false;
   let cloudSyncPending = false;
+  let cloudSyncDirty = false;
+  let cloudSyncCooldownUntil = 0;
+
+  // 智能批量节流同步：连续刷词时合并为每 25 秒同步一次，避免触发 GitHub 写入频控
+  const SYNC_MIN_INTERVAL_MS = 25000;
+  const SYNC_DEBOUNCE_MS = 8000;
 
   function scheduleCloudSync() {
     if (!state.sync.key) return;
+    cloudSyncDirty = true;
     clearTimeout(cloudSyncTimer);
+
+    const now = Date.now();
+    const waitCooldown = Math.max(0, cloudSyncCooldownUntil - now);
+    const waitInterval = Math.max(0, SYNC_MIN_INTERVAL_MS - (now - state.sync.lastSyncedAt));
+    const delay = Math.max(SYNC_DEBOUNCE_MS, waitInterval, waitCooldown);
+
     cloudSyncTimer = setTimeout(() => {
       syncWithCloud("merge", true);
-    }, 1500);
+    }, delay);
   }
 
-  async function syncWithCloud(mode = "merge", silent = false) {
+  async function syncWithCloud(mode = "merge", silent = false, useKeepalive = false) {
     if (!state.sync.key) return false;
+    if (silent && Date.now() < cloudSyncCooldownUntil) {
+      scheduleCloudSync();
+      return false;
+    }
     if (cloudSyncInFlight) {
       cloudSyncPending = true;
       return false;
@@ -432,6 +449,7 @@
       const customGroups = loadJSON(STORAGE_KEYS.CUSTOM_GROUPS, []);
       const res = await fetch(getSyncApiUrl(), {
         method: "POST",
+        keepalive: Boolean(useKeepalive),
         headers: {
           "Content-Type": "application/json",
           "x-sync-key": state.sync.key
@@ -445,6 +463,11 @@
 
       const payload = await res.json().catch(() => ({}));
       if (!res.ok || !payload.ok) {
+        if (res.status === 429 || res.status === 403) {
+          const waitSec = Number(payload.retryAfterSec || 120);
+          cloudSyncCooldownUntil = Date.now() + waitSec * 1000;
+          cloudSyncDirty = true;
+        }
         throw new Error(payload.error || `请求失败 (${res.status})`);
       }
 
@@ -463,6 +486,8 @@
         }
       }
 
+      cloudSyncDirty = false;
+      cloudSyncCooldownUntil = 0;
       state.sync.status = "synced";
       state.sync.lastSyncedAt = Date.now();
       state.sync.lastError = "";
@@ -489,6 +514,9 @@
       state.sync.status = "error";
       state.sync.lastError = err.message || "网络异常，稍后会自动重试";
       updateSyncUI();
+      if (cloudSyncDirty && Date.now() < cloudSyncCooldownUntil) {
+        scheduleCloudSync();
+      }
       if (!silent) {
         console.warn("Cloud sync error:", err);
       }
@@ -1558,12 +1586,15 @@
       e.target.value = "";
     });
 
-    // 切回页面时若距上次同步超过 30 秒，静默拉取最新云端进度
+    // 切走页面时若有未上传改动，立即兜底上传；切回页面时若距上次同步超过 60 秒，静默拉取最新进度
     document.addEventListener("visibilitychange", () => {
-      if (
+      if (!state.sync.key) return;
+      if (document.visibilityState === "hidden" && cloudSyncDirty && Date.now() >= cloudSyncCooldownUntil) {
+        clearTimeout(cloudSyncTimer);
+        syncWithCloud("merge", true, true);
+      } else if (
         document.visibilityState === "visible" &&
-        state.sync.key &&
-        Date.now() - state.sync.lastSyncedAt > 30000
+        Date.now() - state.sync.lastSyncedAt > 60000
       ) {
         syncWithCloud("merge", true);
       }
